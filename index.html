@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>tv|idle</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+#screen{position:fixed;inset:0;display:grid;place-items:center}
+#screen iframe,#player{display:block;border:0;width:min(100vw,177.778vh);height:min(56.25vw,100vh);pointer-events:none}
+</style>
+</head>
+<body>
+<div id="screen"><div id="player"></div></div>
+<script>
+// The official YouTube player, alone on a page, for a television drawn inside a game.
+//
+// The game cannot run script in a page, so everything goes through the address and the title:
+//   address  #v=<video id>&s=<start second>&a=<volume 0-100>&p=<1: paused>&n=<any number>
+//            Changing "n" with the same video goes to second "s". No "v": the player stops.
+//   title    tv|<state>|<video id>|<second>|<length>
+//            state: idle, load, play, pause, end, mute (plays without sound until a key is pressed), error<code>
+// Nothing is stored, nothing is sent anywhere but to the player of YouTube.
+'use strict';
+const TICK = 500, SOUND_WAIT = 2500;
+let player = null, ready = false, broken = '', muted = false, asked = 0, now = {};
+
+function read() {
+	const q = new URLSearchParams( location.hash.slice( 1 ) );
+	const number = ( key, low, high, other ) => { const x = parseInt( q.get( key ), 10 ); return Number.isFinite( x ) ? Math.min( high, Math.max( low, x ) ) : other; };
+	const id = q.get( 'v' ) || '';
+	return { id: /^[\w-]{11}$/.test( id ) ? id : '', at: number( 's', 0, 86400, 0 ), volume: number( 'a', 0, 100, 50 ), paused: q.get( 'p' ) === '1', turn: q.get( 'n' ) || '' };
+}
+
+function tell( state, second = 0, length = 0 ) {
+	const title = state === 'idle' ? 'tv|idle' : `tv|${state}|${now.id}|${Math.floor( second )}|${Math.floor( length )}`;
+	if ( document.title !== title ) document.title = title;
+}
+
+function apply( first ) {
+	const before = now;
+	now = read();
+	if ( !ready ) return;
+
+	if ( !now.id ) { player.stopVideo(); broken = ''; return tick(); }
+	player.setVolume( now.volume );
+
+	if ( first || now.id !== before.id ) {
+		broken = ''; asked = Date.now();
+		if ( now.paused ) player.cueVideoById( now.id, now.at ); else player.loadVideoById( now.id, now.at );
+	} else {
+		if ( now.turn !== before.turn ) player.seekTo( now.at, true );
+		if ( now.paused !== before.paused ) { asked = Date.now(); now.paused ? player.pauseVideo() : player.playVideo(); }
+	}
+	tick();
+}
+
+function tick() {
+	if ( !now.id ) return tell( 'idle' );
+	if ( broken ) return tell( 'error' + broken );
+	if ( !ready ) return tell( 'load' );
+
+	const state = player.getPlayerState(), second = player.getCurrentTime() || 0, length = player.getDuration() || 0;
+	if ( state === 0 ) return tell( 'end', second, length );
+	if ( state === 1 ) return tell( muted ? 'mute' : 'play', second, length );
+	if ( state === 2 && now.paused ) return tell( 'pause', second, length );
+
+	// The browser holds back a video with sound until the page was touched: play it without, and wait for a key.
+	if ( !now.paused && state !== 3 && !muted && Date.now() - asked > SOUND_WAIT ) { muted = true; player.mute(); player.playVideo(); }
+	tell( now.paused ? 'pause' : 'load', second, length );
+}
+
+// Any key the game sends gives the sound back.
+addEventListener( 'keydown', () => { if ( !ready ) return; muted = false; player.unMute(); player.setVolume( now.volume ); if ( now.id && !now.paused ) player.playVideo(); } );
+addEventListener( 'hashchange', () => apply( false ) );
+
+function onYouTubeIframeAPIReady() {
+	player = new YT.Player( 'player', {
+		host: 'https://www.youtube-nocookie.com', width: '100%', height: '100%',
+		playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, rel: 0, origin: location.origin },
+		events: {
+			onReady: () => { ready = true; apply( true ); },
+			onError: e => { broken = String( e.data ); tick(); },
+		},
+	} );
+}
+
+now = read();
+tick();
+setInterval( tick, TICK );
+const api = document.createElement( 'script' );
+api.src = 'https://www.youtube.com/iframe_api';
+api.onerror = () => { broken = '0'; tick(); };
+document.head.append( api );
+</script>
+</body>
+</html>
