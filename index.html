@@ -21,11 +21,12 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 //   address  #v=<video id>&s=<start second>&a=<volume 0-100>&p=<1: paused>&n=<any number>
 //            Changing "n" with the same video goes to second "s". No "v": the player stops.
 //   title    tv|<state>|<video id>|<second>|<length>
-//            state: idle, load, play, pause, end, mute (plays without sound until a key is pressed), error<code>
+//            state: idle, load, ad (YouTube shows an advert first; second and length are not the video's yet),
+//            play, pause, end, mute (plays without sound until a key is pressed), error<code>
 // Nothing is stored, nothing is sent anywhere but to the player of YouTube.
 'use strict';
 const TICK = 500, SOUND_WAIT = 2500;
-let player = null, ready = false, broken = '', muted = false, asked = 0, now = {};
+let player = null, ready = false, broken = '', muted = false, asked = 0, last = 0, now = {};
 
 function read() {
 	const q = new URLSearchParams( location.hash.slice( 1 ) );
@@ -66,6 +67,11 @@ function tick() {
 	if ( state === 0 ) return tell( 'end', second, length );
 	if ( state === 1 ) return tell( muted ? 'mute' : 'play', second, length );
 	if ( state === 2 && now.paused ) return tell( 'pause', second, length );
+
+	// An advert runs its own clock while the video itself has not started: leave it alone, sound included.
+	const moves = second !== last;
+	last = second;
+	if ( state === -1 && moves && second > 0 ) { asked = Date.now(); return tell( 'ad', second, length ); }
 
 	// The browser holds back a video with sound until the page was touched: play it without, and wait for a key.
 	if ( !now.paused && state !== 3 && !muted && Date.now() - asked > SOUND_WAIT ) { muted = true; player.mute(); player.playVideo(); }
