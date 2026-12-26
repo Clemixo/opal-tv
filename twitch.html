@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>tw|idle</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+#screen{position:fixed;inset:0;display:grid;place-items:center}
+#player{width:min(100vw,177.778vh);height:min(56.25vw,100vh)}
+#player iframe{display:block;border:0;width:100%;height:100%}
+</style>
+</head>
+<body>
+<div id="screen"><div id="player"></div></div>
+<script>
+// The official Twitch player, alone on a page, for a television drawn inside a game.
+//
+// The game cannot run script in a page, so everything goes through the address and the title:
+//   address  #c=<channel>&a=<volume 0-100>&n=<any number>
+//            Changing "n" with the same channel loads it again. No "c": the player stops.
+//   title    tw|<state>|<channel>
+//            state: idle, load, mute (plays without sound until a key is pressed), play,
+//            ask (the channel has a warning about what it shows, and the player waits for the click of who watches),
+//            off (the channel is not live, or there is none of this name), error (the player could not be loaded)
+// It starts without sound: that is what a browser always lets a page do.
+// Nothing is stored, nothing is sent anywhere but to the player of Twitch.
+'use strict';
+const TICK = 500, OFF_WAIT = 15000, NUDGE_WAIT = 4000, STUCK_WAIT = 14000, STALL_WAIT = 25000, AGAIN_WAIT = 1500, HEIGHT = 720;
+let player = null, state = 'idle', ready = false, heard = false, broken = false, asked = 0, again = 0, moved = 0, clock = -1, nudges = 0, now = { channel: '', volume: 50, turn: '' };
+
+function read() {
+	const q = new URLSearchParams( location.hash.slice( 1 ) );
+	const channel = ( q.get( 'c' ) || '' ).toLowerCase(), volume = parseInt( q.get( 'a' ), 10 );
+	return { channel: /^\w{2,25}$/.test( channel ) ? channel : '', volume: Number.isFinite( volume ) ? Math.min( 100, Math.max( 0, volume ) ) : 50, turn: q.get( 'n' ) || '' };
+}
+
+function tick() {
+	// After a click, the player keeps the keyboard: take it back, or no key gives the sound any more.
+	if ( document.activeElement && document.activeElement.tagName === 'IFRAME' ) {
+		document.activeElement.blur();
+		window.focus();
+
+		// Who watches has answered the warning, and Twitch remembers it: a new player starts without it.
+		if ( state === 'play' && !ready && !again ) again = Date.now() + AGAIN_WAIT;
+	}
+
+	if ( again && Date.now() > again ) load();
+	else if ( state === 'play' && ready ) follow();
+
+	let said = broken ? 'error' : now.channel ? state : 'idle';
+	// The player says nothing at all of a channel that does not exist.
+	if ( said === 'load' && Date.now() - asked > OFF_WAIT ) said = 'off';
+	if ( said === 'play' && ( !heard || player.getMuted() ) ) said = 'mute';
+	// Behind its warning a channel « plays » before the player is ready.
+	if ( said === 'mute' && !ready ) said = 'ask';
+
+	const title = said === 'idle' ? 'tw|idle' : `tw|${said}|${now.channel}`;
+	if ( document.title !== title ) document.title = title;
+}
+
+// Twitch stops the channel at the end of an advert and starts it again, but now and then it stays there, waiting for nothing:
+// started again, then with a new player. During an advert the player says that it plays and its clock runs: nothing here touches it.
+function follow() {
+	const mine = player, at = mine.getCurrentTime(), waits = mine.getPlayerState && mine.getPlayerState().playback !== 'Playing';
+	if ( at !== clock ) return void ( [ clock, moved, nudges ] = [ at, Date.now(), 0 ] );
+
+	const still = Date.now() - moved;
+	if ( still > ( waits ? STUCK_WAIT : STALL_WAIT ) ) load();
+	else if ( waits && still > NUDGE_WAIT * ( nudges + 1 ) ) {
+		nudges++;
+		mine.pause();
+		setTimeout( () => mine.play(), 300 );
+	}
+}
+
+function sound() {
+	if ( !player || !ready ) return;
+	player.setMuted( !heard );
+	player.setVolume( now.volume / 100 );
+}
+
+// The picture is small in the game: no more than what it shows is asked from Twitch.
+function small() {
+	const fits = ( player.getQualities() || [] ).filter( x => x.height > 0 && x.height <= HEIGHT ).sort( ( a, b ) => b.height - a.height );
+	if ( ready && fits.length && player.getQuality() !== fits[0].group ) player.setQuality( fits[0].group );
+}
+
+function load() {
+	[ state, asked, ready, again, moved, nudges ] = [ 'load', Date.now(), false, 0, Date.now(), 0 ];
+
+	// Made again for each channel: only a new player says whether its channel has a warning.
+	document.getElementById( 'player' ).replaceChildren();
+	const mine = player = new Twitch.Player( 'player', { channel: now.channel, parent: [ location.hostname ], width: '100%', height: '100%', muted: true, autoplay: true, controls: true } );
+	const on = ( event, act ) => mine.addEventListener( Twitch.Player[event], () => { if ( mine === player ) { act(); tick(); } } );
+
+	on( 'READY', () => { ready = true; sound(); mine.play(); } );
+	on( 'PLAYING', () => { const first = state !== 'play'; state = 'play'; sound(); if ( first ) { moved = Date.now(); small(); } } );
+	on( 'OFFLINE', () => state = 'off' );
+
+	// The browser held the sound back: without it again, and a key gives it.
+	on( 'PLAYBACK_BLOCKED', () => { heard = false; sound(); mine.play(); } );
+}
+
+function apply( first ) {
+	const before = now;
+	now = read();
+	if ( !window.Twitch ) return;
+
+	if ( !now.channel ) { state = 'idle'; player = null; document.getElementById( 'player' ).replaceChildren(); }
+	else if ( first || now.channel !== before.channel || now.turn !== before.turn ) load();
+	else sound();
+	tick();
+}
+
+// Any key the game sends gives the sound.
+addEventListener( 'keydown', () => { heard = true; sound(); } );
+addEventListener( 'hashchange', () => apply( false ) );
+
+now = read();
+if ( now.channel ) [ state, asked ] = [ 'load', Date.now() ];
+tick();
+setInterval( tick, TICK );
+const api = document.createElement( 'script' );
+api.src = 'https://player.twitch.tv/js/embed/v1.js';
+api.onload = () => apply( true );
+api.onerror = () => { broken = true; tick(); };
+document.head.append( api );
+</script>
+</body>
+</html>
