@@ -28,8 +28,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 // It starts without sound: that is what a browser always lets a page do.
 // Nothing is stored, nothing is sent anywhere but to the player of Twitch.
 'use strict';
-const TICK = 500, OFF_WAIT = 15000, NUDGE_WAIT = 4000, STUCK_WAIT = 14000, STALL_WAIT = 25000, AGAIN_WAIT = 1500, HEIGHT = 720;
-let player = null, state = 'idle', ready = false, heard = false, broken = false, asked = 0, again = 0, moved = 0, clock = -1, nudges = 0, now = { channel: '', volume: 50, turn: '' };
+const TICK = 500, OFF_WAIT = 15000, NUDGE_WAIT = 4000, STUCK_WAIT = 14000, STALL_WAIT = 25000, AGAIN_WAIT = 1500, CUT_WAIT = 4000, CUT_TRIES = 3, CUT_FORGET = 60000, HEIGHT = 720;
+let player = null, state = 'idle', ready = false, heard = false, broken = false, asked = 0, again = 0, moved = 0, clock = -1, nudges = 0, cut = 0, cuts = 0, sized = false, now = { channel: '', volume: 50, turn: '' };
 
 function read() {
 	const q = new URLSearchParams( location.hash.slice( 1 ) );
@@ -48,7 +48,11 @@ function tick() {
 	}
 
 	if ( again && Date.now() > again ) load();
-	else if ( state === 'play' && ready ) follow();
+	else if ( state === 'play' && ready ) {
+		sound();
+		small();
+		if ( !lost() ) follow();
+	}
 
 	let said = broken ? 'error' : now.channel ? state : 'idle';
 	// The player says nothing at all of a channel that does not exist.
@@ -76,20 +80,49 @@ function follow() {
 	}
 }
 
+// A live channel has no end. An advert says a length, 0 most of the time: nothing is changed nor started again under it but its sound.
+const live = () => player.getDuration() === Infinity;
+const playback = () => player.getPlayerState ? player.getPlayerState().playback : 'Playing';
+
+// Told again at each tick: an advert may have a player of its own, which takes the sound in place of the channel behind it.
+// Never while the picture waits: Twitch takes a picture that stops on a change of its sound for a browser that refuses the sound.
 function sound() {
-	if ( !player || !ready ) return;
+	if ( !player || !ready || state === 'play' && playback() === 'Buffering' ) return;
 	player.setMuted( !heard );
 	player.setVolume( now.volume / 100 );
 }
 
+// Twitch, once it believes that the browser refused the sound, cuts it and no longer takes it from the page: only a new player does.
+// A few times and no more: a browser that does refuse it would have a new player for ever.
+function lost() {
+	const silent = heard && player.getMuted();
+	if ( heard && !silent && Date.now() - asked > CUT_FORGET ) cuts = 0;
+	if ( !silent || !live() || playback() !== 'Playing' ) {
+		cut = 0;
+		return false;
+	}
+
+	if ( !cut ) cut = Date.now();
+	if ( cuts >= CUT_TRIES || Date.now() - cut < CUT_WAIT ) return false;
+
+	cuts++;
+	load();
+	return true;
+}
+
 // The picture is small in the game: no more than what it shows is asked from Twitch.
 function small() {
+	if ( sized || !live() || playback() !== 'Playing' ) return;
+
 	const fits = ( player.getQualities() || [] ).filter( x => x.height > 0 && x.height <= HEIGHT ).sort( ( a, b ) => b.height - a.height );
-	if ( ready && fits.length && player.getQuality() !== fits[0].group ) player.setQuality( fits[0].group );
+	if ( !fits.length ) return;
+
+	sized = true;
+	if ( player.getQuality() !== fits[0].group ) player.setQuality( fits[0].group );
 }
 
 function load() {
-	[ state, asked, ready, again, moved, nudges ] = [ 'load', Date.now(), false, 0, Date.now(), 0 ];
+	[ state, asked, ready, again, moved, nudges, cut, sized ] = [ 'load', Date.now(), false, 0, Date.now(), 0, 0, false ];
 
 	// Made again for each channel: only a new player says whether its channel has a warning.
 	document.getElementById( 'player' ).replaceChildren();
@@ -97,7 +130,7 @@ function load() {
 	const on = ( event, act ) => mine.addEventListener( Twitch.Player[event], () => { if ( mine === player ) { act(); tick(); } } );
 
 	on( 'READY', () => { ready = true; sound(); mine.play(); } );
-	on( 'PLAYING', () => { const first = state !== 'play'; state = 'play'; sound(); if ( first ) { moved = Date.now(); small(); } } );
+	on( 'PLAYING', () => { const first = state !== 'play'; state = 'play'; sound(); if ( first ) moved = Date.now(); } );
 	on( 'OFFLINE', () => state = 'off' );
 
 	// The browser held the sound back: without it again, and a key gives it.
@@ -110,7 +143,7 @@ function apply( first ) {
 	if ( !window.Twitch ) return;
 
 	if ( !now.channel ) { state = 'idle'; player = null; document.getElementById( 'player' ).replaceChildren(); }
-	else if ( first || now.channel !== before.channel || now.turn !== before.turn ) load();
+	else if ( first || now.channel !== before.channel || now.turn !== before.turn ) { cuts = 0; load(); }
 	else sound();
 	tick();
 }
