@@ -28,8 +28,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 // It starts without sound: that is what a browser always lets a page do.
 // Nothing is stored, nothing is sent anywhere but to the player of Twitch.
 'use strict';
-const TICK = 500, OFF_WAIT = 15000, NUDGE_WAIT = 4000, STUCK_WAIT = 14000, STALL_WAIT = 25000, AGAIN_WAIT = 1500, CUT_WAIT = 4000, CUT_TRIES = 3, CUT_FORGET = 60000, HEIGHT = 720;
-let player = null, state = 'idle', ready = false, heard = false, broken = false, asked = 0, again = 0, moved = 0, clock = -1, nudges = 0, cut = 0, cuts = 0, sized = false, now = { channel: '', volume: 50, turn: '' };
+const TICK = 500, OFF_WAIT = 15000, NUDGE_WAIT = 4000, STUCK_WAIT = 14000, STALL_WAIT = 25000, BEGIN_WAIT = 4000, CUT_WAIT = 4000, CUT_TRIES = 3, CUT_FORGET = 60000, HEIGHT = 720;
+let player = null, state = 'idle', ready = false, heard = false, broken = false, begun = false, asked = 0, opened = 0, moved = 0, clock = -1, nudges = 0, cut = 0, cuts = 0, sized = false, now = { channel: '', volume: 50, turn: '' };
 
 function read() {
 	const q = new URLSearchParams( location.hash.slice( 1 ) );
@@ -42,12 +42,9 @@ function tick() {
 	if ( document.activeElement && document.activeElement.tagName === 'IFRAME' ) {
 		document.activeElement.blur();
 		window.focus();
-
-		// Who watches has answered the warning, and Twitch remembers it: a new player starts without it.
-		if ( state === 'play' && !ready && !again ) again = Date.now() + AGAIN_WAIT;
 	}
 
-	if ( again && Date.now() > again ) load();
+	if ( state === 'load' && ready && !begun ) begin();
 	else if ( state === 'play' && ready ) {
 		sound();
 		small();
@@ -58,11 +55,21 @@ function tick() {
 	// The player says nothing at all of a channel that does not exist.
 	if ( said === 'load' && Date.now() - asked > OFF_WAIT ) said = 'off';
 	if ( said === 'play' && ( !heard || player.getMuted() ) ) said = 'mute';
-	// Behind its warning a channel « plays » before the player is ready.
-	if ( said === 'mute' && !ready ) said = 'ask';
 
 	const title = said === 'idle' ? 'tw|idle' : `tw|${said}|${now.channel}`;
 	if ( document.title !== title ) document.title = title;
+}
+
+// Twitch says nothing of the warning of a channel, but it stops the player and takes its sound away. So the player is opened stopped,
+// with its sound: when the channel is known, one that has lost it has a warning, and waits for the click of who watches.
+// Started before that, a channel now and then plays behind its warning, and nothing tells it any more.
+function begin() {
+	if ( !( live() && player.getChannelId() ) && Date.now() - opened < BEGIN_WAIT ) return;
+	if ( player.getMuted() ) return void ( state = 'ask' );
+
+	begun = true;
+	sound();
+	player.play();
 }
 
 // Twitch stops the channel at the end of an advert and starts it again, but now and then it stays there, waiting for nothing:
@@ -87,7 +94,7 @@ const playback = () => player.getPlayerState ? player.getPlayerState().playback 
 // Told again at each tick: an advert may have a player of its own, which takes the sound in place of the channel behind it.
 // Never while the picture waits: Twitch takes a picture that stops on a change of its sound for a browser that refuses the sound.
 function sound() {
-	if ( !player || !ready || state === 'play' && playback() === 'Buffering' ) return;
+	if ( !player || !ready || !begun || state === 'play' && playback() === 'Buffering' ) return;
 	player.setMuted( !heard );
 	player.setVolume( now.volume / 100 );
 }
@@ -122,15 +129,15 @@ function small() {
 }
 
 function load() {
-	[ state, asked, ready, again, moved, nudges, cut, sized ] = [ 'load', Date.now(), false, 0, Date.now(), 0, 0, false ];
+	[ state, asked, ready, begun, moved, nudges, cut, sized ] = [ 'load', Date.now(), false, false, Date.now(), 0, 0, false ];
 
 	// Made again for each channel: only a new player says whether its channel has a warning.
 	document.getElementById( 'player' ).replaceChildren();
-	const mine = player = new Twitch.Player( 'player', { channel: now.channel, parent: [ location.hostname ], width: '100%', height: '100%', muted: true, autoplay: true, controls: true } );
+	const mine = player = new Twitch.Player( 'player', { channel: now.channel, parent: [ location.hostname ], width: '100%', height: '100%', muted: false, autoplay: false, controls: true } );
 	const on = ( event, act ) => mine.addEventListener( Twitch.Player[event], () => { if ( mine === player ) { act(); tick(); } } );
 
-	on( 'READY', () => { ready = true; sound(); mine.play(); } );
-	on( 'PLAYING', () => { const first = state !== 'play'; state = 'play'; sound(); if ( first ) moved = Date.now(); } );
+	on( 'READY', () => { ready = true; opened = Date.now(); } );
+	on( 'PLAYING', () => { const first = state !== 'play'; state = 'play'; begun = true; sound(); if ( first ) moved = Date.now(); } );
 	on( 'OFFLINE', () => state = 'off' );
 
 	// The browser held the sound back: without it again, and a key gives it.
